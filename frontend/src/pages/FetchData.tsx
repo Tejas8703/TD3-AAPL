@@ -3,7 +3,7 @@ import { useNavigate } from "react-router-dom";
 import { motion, AnimatePresence } from "framer-motion";
 import {
   Search, Brain, TrendingUp, AlertTriangle,
-  CheckCircle2, Loader2, X,
+  CheckCircle2, Loader2, X, Download
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -70,6 +70,10 @@ export default function FetchData() {
   const [rowsFetched, setRowsFetched] = useState<number | null>(null);
   const [error,       setError]       = useState<string | null>(null);
 
+  const initRange = getDateRange(1);
+  const [startDate, setStartDate] = useState(initRange.start);
+  const [endDate, setEndDate] = useState(initRange.end);
+
   useEffect(() => { setUser(getCurrentUser()); }, []);
 
   // Close dropdown on outside click
@@ -127,6 +131,46 @@ export default function FetchData() {
     }
   };
 
+  const fetchStockData = async () => {
+    const params = new URLSearchParams({ ticker: selectedTicker, interval: selectedInterval.value, start: startDate, end: endDate });
+    const res = await fetch(`${API_BASE}/api/historical-data?${params}`);
+    if (!res.ok) throw new Error("Backend unreachable. Ensure the server is running.");
+    const json = await res.json();
+    if (!json.success) throw new Error(json.error || "Failed to fetch market data.");
+    if (!json.data || json.data.length === 0)
+      throw new Error(`No data returned for this date range.`);
+    return json.data;
+  };
+
+  const handleDownloadCSV = async () => {
+    setError(null);
+    setStep("fetching");
+    setStepMsg(`Fetching ${selectedTicker} from Yahoo Finance…`);
+    setRowsFetched(null);
+    try {
+      const data = await fetchStockData();
+      setRowsFetched(data.length);
+      toast.success(`Fetched ${data.length} rows for ${selectedTicker}`);
+      
+      const csv = toCSV(data);
+      const blob = new Blob([csv], { type: "text/csv" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `${selectedTicker}_${selectedInterval.value}_${startDate}_to_${endDate}.csv`;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+      
+      setStep("done");
+      setStepMsg("CSV Downloaded successfully!");
+    } catch (err: any) {
+      setError(err.message);
+      setStep("error");
+    }
+  };
+
   const handleFetchAndPredict = async () => {
     setError(null);
     setStep("fetching");
@@ -134,23 +178,17 @@ export default function FetchData() {
     setRowsFetched(null);
 
     try {
-      const { start, end } = getDateRange(selectedInterval.yearsBack);
-      const params = new URLSearchParams({ ticker: selectedTicker, interval: selectedInterval.value, start, end });
+      const data = await fetchStockData();
+      if (data.length < 55)
+        throw new Error(`Only ${data.length} rows returned — need at least 55 for technical indicators.`);
 
-      const res = await fetch(`${API_BASE}/api/historical-data?${params}`);
-      if (!res.ok) throw new Error("Backend unreachable. Ensure the server is running.");
-      const json = await res.json();
-      if (!json.success) throw new Error(json.error || "Failed to fetch market data.");
-      if (!json.data || json.data.length < 55)
-        throw new Error(`Only ${json.data?.length ?? 0} rows returned — need at least 55 for technical indicators.`);
-
-      setRowsFetched(json.data.length);
-      toast.success(`Fetched ${json.data.length} rows for ${selectedTicker}`);
+      setRowsFetched(data.length);
+      toast.success(`Fetched ${data.length} rows for ${selectedTicker}`);
 
       setStep("running");
       setStepMsg("Running TD3 model inference…");
 
-      const csv  = toCSV(json.data);
+      const csv  = toCSV(data);
       const blob = new Blob([csv], { type: "text/csv" });
       const file = new File([blob], `${selectedTicker}_${selectedInterval.value}.csv`, { type: "text/csv" });
       const form = new FormData();
@@ -284,56 +322,89 @@ export default function FetchData() {
               <CheckCircle2 className="h-4 w-4 text-primary" />
               {selectedTicker} selected
               <button className="ml-2 text-muted-foreground hover:text-foreground"
-                onClick={() => { setSearchActive(false); setSelectedTicker("AAPL"); setSearchInput(""); setSuggestions([]); resetResult(); }}>
+                onClick={() => { setSearchActive(false); setSelectedTicker("AAPL"); setSearchInput(""); setSuggestions([]); reset(); }}>
                 <X className="h-3.5 w-3.5" />
               </button>
             </motion.div>
           )}
         </motion.div>
 
-        {/* Interval */}
-        <motion.div initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: 0.15 }}>
-          <p className="text-xs uppercase tracking-widest text-muted-foreground mb-3 font-semibold">Interval</p>
-          <div className="flex gap-3">
-            {INTERVALS.map(iv => (
-              <button
-                key={iv.value}
-                onClick={() => { setSelectedInterval(iv); resetResult(); }}
-                disabled={isRunning}
-                className={`rounded-xl border px-5 py-3 text-sm font-bold transition-all disabled:opacity-50 disabled:pointer-events-none ${
-                  selectedInterval.value === iv.value
-                    ? "border-primary bg-primary/10 text-primary shadow-sm"
-                    : "border-border bg-card hover:border-primary/40 text-muted-foreground"
-                }`}
-              >
-                {iv.label}
-                <div className="text-[10px] font-normal text-muted-foreground mt-0.5">{iv.description}</div>
-              </button>
-            ))}
+        {/* Interval and Date Range */}
+        <motion.div initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: 0.15 }} className="space-y-6">
+          <div>
+            <p className="text-xs uppercase tracking-widest text-muted-foreground mb-3 font-semibold">Interval</p>
+            <div className="flex gap-3">
+              {INTERVALS.map(iv => (
+                <button
+                  key={iv.value}
+                  onClick={() => { 
+                    setSelectedInterval(iv); 
+                    const range = getDateRange(iv.yearsBack);
+                    setStartDate(range.start);
+                    setEndDate(range.end);
+                    if (step === "done" || step === "error") reset();
+                  }}
+                  disabled={isRunning}
+                  className={`rounded-xl border px-5 py-3 text-sm font-bold transition-all disabled:opacity-50 disabled:pointer-events-none ${
+                    selectedInterval.value === iv.value
+                      ? "border-primary bg-primary/10 text-primary shadow-sm"
+                      : "border-border bg-card hover:border-primary/40 text-muted-foreground"
+                  }`}
+                >
+                  {iv.label}
+                  <div className="text-[10px] font-normal text-muted-foreground mt-0.5">{iv.description}</div>
+                </button>
+              ))}
+            </div>
+          </div>
+          <div>
+            <p className="text-xs uppercase tracking-widest text-muted-foreground mb-3 font-semibold">Date Range</p>
+            <div className="flex gap-4 flex-wrap">
+              <div className="flex items-center gap-2">
+                <span className="text-sm font-medium text-muted-foreground">From:</span>
+                <Input type="date" value={startDate} onChange={e => { setStartDate(e.target.value); if (step === "done" || step === "error") reset(); }} disabled={isRunning} className="w-auto" />
+              </div>
+              <div className="flex items-center gap-2">
+                <span className="text-sm font-medium text-muted-foreground">To:</span>
+                <Input type="date" value={endDate} onChange={e => { setEndDate(e.target.value); if (step === "done" || step === "error") reset(); }} disabled={isRunning} className="w-auto" />
+              </div>
+            </div>
           </div>
         </motion.div>
 
         {/* CTA */}
-        <motion.div initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: 0.2 }} className="flex items-center gap-3 flex-wrap">
-          <Button
-            size="lg"
-            className="h-14 px-10 text-base gap-3 bg-indigo-600 hover:bg-indigo-700 text-white shadow-lg shadow-indigo-500/20 disabled:opacity-60"
-            disabled={isRunning || step === "done"}
-            onClick={handleFetchAndPredict}
-          >
-            {isRunning ? (
-              <><Loader2 className="h-5 w-5 animate-spin" />{step === "fetching" ? "Fetching data…" : "Running model…"}</>
-            ) : step === "done" ? (
-              <><CheckCircle2 className="h-5 w-5 text-green-400" />Opening Predict…</>
-            ) : (
-              <><Brain className="h-5 w-5" />Fetch & Run TD3 Prediction</>
-            )}
-          </Button>
+        <motion.div initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: 0.2 }} className="flex flex-col gap-3">
+          <div className="flex items-center gap-3 flex-wrap">
+            <Button
+              size="lg"
+              variant="outline"
+              className="h-14 px-8 text-base gap-2 border-primary/20 hover:bg-primary/5"
+              disabled={isRunning || step === "done"}
+              onClick={handleDownloadCSV}
+            >
+              <Download className="h-5 w-5" /> Download CSV Only
+            </Button>
+            
+            <Button
+              size="lg"
+              className="h-14 px-10 text-base gap-3 bg-indigo-600 hover:bg-indigo-700 text-white shadow-lg shadow-indigo-500/20 disabled:opacity-60"
+              disabled={isRunning || step === "done"}
+              onClick={handleFetchAndPredict}
+            >
+              {isRunning ? (
+                <><Loader2 className="h-5 w-5 animate-spin" />{step === "fetching" ? "Fetching data…" : "Running model…"}</>
+              ) : step === "done" ? (
+                <><CheckCircle2 className="h-5 w-5 text-green-400" />{stepMsg === "CSV Downloaded successfully!" ? "Downloaded!" : "Opening Predict…"}</>
+              ) : (
+                <><Brain className="h-5 w-5" />Fetch & Run TD3 Prediction</>
+              )}
+            </Button>
+          </div>
 
           {!isRunning && step === "idle" && (
             <p className="text-muted-foreground text-sm">
               Will fetch <span className="text-foreground font-semibold">{selectedTicker}</span>{" "}
-              {selectedInterval.description.toLowerCase()} and open the Predict page.
+              from {startDate} to {endDate}
             </p>
           )}
         </motion.div>
